@@ -24,6 +24,7 @@ export interface IStorage {
   getMentors(filters?: MentorFilters): Promise<(Mentor & { user?: User })[]>;
   getFeaturedMentors(): Promise<(Mentor & { user?: User })[]>;
   getMentor(id: string): Promise<(Mentor & { user?: User }) | undefined>;
+  getMentorByUserId(userId: string): Promise<(Mentor & { user?: User }) | undefined>;
   createMentor(mentor: InsertMentor): Promise<Mentor>;
   
   // Students
@@ -31,22 +32,30 @@ export interface IStorage {
   createStudent(student: InsertStudent): Promise<Student>;
   
   // Sessions
-  getUserSessions(userId: string): Promise<Session[]>;
+  getSession(id: string): Promise<Session | undefined>;
+  getUserSessions(userId: string): Promise<(Session & { mentor?: Mentor & { user?: User }, student?: Student & { user?: User } })[]>;
+  getMentorSessions(mentorId: string): Promise<Session[]>;
   createSession(session: InsertSession): Promise<Session>;
+  updateSessionStatus(id: string, status: string): Promise<Session | undefined>;
   
   // Messages
   getUserConversations(userId: string): Promise<any[]>;
   getConversationMessages(userId1: string, userId2: string): Promise<Message[]>;
   createMessage(message: InsertMessage): Promise<Message>;
+  markMessagesAsRead(senderId: string, receiverId: string): Promise<void>;
   
   // Reviews
-  getMentorReviews(mentorId: string): Promise<Review[]>;
+  getMentorReviews(mentorId: string): Promise<(Review & { student?: Student & { user?: User } })[]>;
   createReview(review: InsertReview): Promise<Review>;
   
   // Saved Mentors
   getSavedMentors(userId: string): Promise<(Mentor & { user?: User })[]>;
   saveMentor(userId: string, mentorId: string): Promise<void>;
   unsaveMentor(userId: string, mentorId: string): Promise<void>;
+  isMentorSaved(userId: string, mentorId: string): Promise<boolean>;
+  
+  // Users
+  getUser(id: string): Promise<User | undefined>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -57,12 +66,6 @@ export class DatabaseStorage implements IStorage {
 
   // Mentors
   async getMentors(filters?: MentorFilters): Promise<(Mentor & { user?: User })[]> {
-    let query = db.select({
-      mentor: mentors,
-      user: users,
-    }).from(mentors)
-      .leftJoin(users, eq(mentors.userId, users.id));
-
     const conditions = [];
     
     if (filters?.online) {
@@ -83,6 +86,33 @@ export class DatabaseStorage implements IStorage {
         )
       );
     }
+    
+    // Subject filtering - check mentorSubjects join table
+    if (filters?.subject) {
+      const mentorsWithSubject = await db
+        .select({ mentorId: mentorSubjects.mentorId })
+        .from(mentorSubjects)
+        .where(eq(mentorSubjects.subjectId, filters.subject));
+      
+      const mentorIds = mentorsWithSubject.map(m => m.mentorId);
+      if (mentorIds.length > 0) {
+        conditions.push(sql`${mentors.id} = ANY(ARRAY[${sql.raw(mentorIds.map(id => `'${id}'`).join(','))}]::text[])`);
+      } else {
+        // No mentors have this subject, return empty
+        return [];
+      }
+    }
+    
+    // Language filtering - check languages array column
+    if (filters?.language) {
+      conditions.push(sql`${filters.language} = ANY(${mentors.languages})`);
+    }
+
+    const query = db.select({
+      mentor: mentors,
+      user: users,
+    }).from(mentors)
+      .leftJoin(users, eq(mentors.userId, users.id));
 
     const result = conditions.length > 0 
       ? await query.where(and(...conditions))
@@ -132,6 +162,23 @@ export class DatabaseStorage implements IStorage {
     return mentor;
   }
 
+  async getMentorByUserId(userId: string): Promise<(Mentor & { user?: User }) | undefined> {
+    const result = await db.select({
+      mentor: mentors,
+      user: users,
+    }).from(mentors)
+      .leftJoin(users, eq(mentors.userId, users.id))
+      .where(eq(mentors.userId, userId))
+      .limit(1);
+
+    if (result.length === 0) return undefined;
+    
+    return {
+      ...result[0].mentor,
+      user: result[0].user || undefined,
+    };
+  }
+
   // Students
   async getStudentByUserId(userId: string): Promise<Student | undefined> {
     const [student] = await db.select().from(students).where(eq(students.userId, userId));
@@ -144,17 +191,54 @@ export class DatabaseStorage implements IStorage {
   }
 
   // Sessions
-  async getUserSessions(userId: string): Promise<Session[]> {
-    return await db.select().from(sessions)
+  async getSession(id: string): Promise<Session | undefined> {
+    const [session] = await db.select().from(sessions).where(eq(sessions.id, id));
+    return session;
+  }
+
+  async getUserSessions(userId: string): Promise<(Session & { mentor?: Mentor & { user?: User }, student?: Student & { user?: User } })[]> {
+    const userSessions = await db.select().from(sessions)
       .where(or(
         eq(sessions.studentId, userId),
         eq(sessions.mentorId, userId)
       ))
       .orderBy(desc(sessions.scheduledAt));
+    
+    // Enrich with mentor and student data
+    const enrichedSessions = [];
+    for (const session of userSessions) {
+      const mentor = await this.getMentor(session.mentorId);
+      const [studentRecord] = await db.select().from(students).where(eq(students.id, session.studentId));
+      let studentWithUser: Student & { user?: User } | undefined;
+      if (studentRecord) {
+        const [studentUser] = await db.select().from(users).where(eq(users.id, studentRecord.userId));
+        studentWithUser = { ...studentRecord, user: studentUser || undefined };
+      }
+      enrichedSessions.push({
+        ...session,
+        mentor: mentor || undefined,
+        student: studentWithUser,
+      });
+    }
+    return enrichedSessions;
+  }
+
+  async getMentorSessions(mentorId: string): Promise<Session[]> {
+    return await db.select().from(sessions)
+      .where(eq(sessions.mentorId, mentorId))
+      .orderBy(desc(sessions.scheduledAt));
   }
 
   async createSession(insertSession: InsertSession): Promise<Session> {
     const [session] = await db.insert(sessions).values(insertSession).returning();
+    return session;
+  }
+
+  async updateSessionStatus(id: string, status: string): Promise<Session | undefined> {
+    const [session] = await db.update(sessions)
+      .set({ status })
+      .where(eq(sessions.id, id))
+      .returning();
     return session;
   }
 
@@ -222,11 +306,37 @@ export class DatabaseStorage implements IStorage {
     return message;
   }
 
+  async markMessagesAsRead(senderId: string, receiverId: string): Promise<void> {
+    await db.update(messages)
+      .set({ isRead: true })
+      .where(and(
+        eq(messages.senderId, senderId),
+        eq(messages.receiverId, receiverId),
+        eq(messages.isRead, false)
+      ));
+  }
+
   // Reviews
-  async getMentorReviews(mentorId: string): Promise<Review[]> {
-    return await db.select().from(reviews)
+  async getMentorReviews(mentorId: string): Promise<(Review & { student?: Student & { user?: User } })[]> {
+    const reviewList = await db.select().from(reviews)
       .where(eq(reviews.mentorId, mentorId))
       .orderBy(desc(reviews.createdAt));
+    
+    // Enrich with student data
+    const enrichedReviews = [];
+    for (const review of reviewList) {
+      const [studentRecord] = await db.select().from(students).where(eq(students.id, review.studentId));
+      let studentWithUser: Student & { user?: User } | undefined;
+      if (studentRecord) {
+        const [studentUser] = await db.select().from(users).where(eq(users.id, studentRecord.userId));
+        studentWithUser = { ...studentRecord, user: studentUser || undefined };
+      }
+      enrichedReviews.push({
+        ...review,
+        student: studentWithUser,
+      });
+    }
+    return enrichedReviews;
   }
 
   async createReview(insertReview: InsertReview): Promise<Review> {
@@ -289,6 +399,24 @@ export class DatabaseStorage implements IStorage {
         eq(savedMentors.mentorId, mentorId)
       )
     );
+  }
+
+  async isMentorSaved(userId: string, mentorId: string): Promise<boolean> {
+    const student = await this.getStudentByUserId(userId);
+    if (!student) return false;
+
+    const [saved] = await db.select().from(savedMentors)
+      .where(and(
+        eq(savedMentors.studentId, student.id),
+        eq(savedMentors.mentorId, mentorId)
+      ));
+    return !!saved;
+  }
+
+  // Users
+  async getUser(id: string): Promise<User | undefined> {
+    const [user] = await db.select().from(users).where(eq(users.id, id));
+    return user;
   }
 }
 

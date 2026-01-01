@@ -8,6 +8,8 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Progress } from "@/components/ui/progress";
 import { MentorCard } from "@/components/mentor-card";
 import { useAuth } from "@/hooks/use-auth";
+import { useQuery } from "@tanstack/react-query";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   Search,
   MessageSquare,
@@ -20,114 +22,75 @@ import {
   Trophy,
   Video,
 } from "lucide-react";
-import type { Mentor } from "@shared/schema";
+import type { Mentor, Session } from "@shared/schema";
 import type { User } from "@shared/models/auth";
+import { format } from "date-fns";
 
-const upcomingSessions = [
-  {
-    id: "1",
-    mentorName: "Dr. Sarah Chen",
-    mentorImage: "https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=100&h=100&fit=crop",
-    subject: "Calculus",
-    type: "Coaching",
-    date: "Today",
-    time: "3:00 PM",
-    duration: 30,
-  },
-  {
-    id: "2",
-    mentorName: "Marie Dubois",
-    mentorImage: "https://images.unsplash.com/photo-1438761681033-6461ffad8d80?w=100&h=100&fit=crop",
-    subject: "French",
-    type: "Quick Question",
-    date: "Tomorrow",
-    time: "10:00 AM",
-    duration: 15,
-  },
-];
-
-const recentMentors: (Mentor & { user: User })[] = [
-  {
-    id: "1",
-    userId: "u1",
-    bio: "Passionate educator with 10+ years of experience teaching calculus.",
-    headline: "Math Professor at Stanford",
-    expertise: ["Calculus", "Statistics"],
-    languages: ["English", "Spanish"],
-    country: "United States",
-    timezone: "America/Los_Angeles",
-    hourlyRate: "45",
-    isAvailable: true,
-    isOnline: true,
-    rating: "4.9",
-    reviewCount: 127,
-    sessionCount: 450,
-    videoIntroUrl: null,
-    credentials: null,
-    education: null,
-    experience: null,
-    user: {
-      id: "u1",
-      email: "sarah@example.com",
-      firstName: "Sarah",
-      lastName: "Chen",
-      profileImageUrl: "https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150&h=150&fit=crop",
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    },
-  },
-  {
-    id: "3",
-    userId: "u3",
-    bio: "Bilingual language teacher specializing in conversational French.",
-    headline: "International Language Coach",
-    expertise: ["French", "Spanish"],
-    languages: ["English", "French"],
-    country: "Canada",
-    timezone: "America/Toronto",
-    hourlyRate: "35",
-    isAvailable: true,
-    isOnline: false,
-    rating: "4.95",
-    reviewCount: 203,
-    sessionCount: 680,
-    videoIntroUrl: null,
-    credentials: null,
-    education: null,
-    experience: null,
-    user: {
-      id: "u3",
-      email: "marie@example.com",
-      firstName: "Marie",
-      lastName: "Dubois",
-      profileImageUrl: "https://images.unsplash.com/photo-1438761681033-6461ffad8d80?w=150&h=150&fit=crop",
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    },
-  },
-];
-
-const learningGoals = [
-  { id: "1", title: "Master Calculus", progress: 65, subject: "Mathematics" },
-  { id: "2", title: "Learn Conversational French", progress: 40, subject: "Languages" },
-  { id: "3", title: "Prepare for SAT", progress: 80, subject: "Test Prep" },
-];
-
-const stats = [
-  { label: "Sessions Completed", value: 12, icon: Video },
-  { label: "Hours Learned", value: 18, icon: Clock },
-  { label: "Mentors Connected", value: 4, icon: Star },
-  { label: "Goals Achieved", value: 2, icon: Trophy },
-];
+type SessionWithMentor = Session & { mentor?: Mentor & { user?: User } };
 
 export default function Dashboard() {
-  const { user } = useAuth();
+  const { user, isAuthenticated, isLoading: authLoading } = useAuth();
+
+  const { data: sessions = [], isLoading: sessionsLoading } = useQuery<SessionWithMentor[]>({
+    queryKey: ["/api/sessions"],
+    enabled: isAuthenticated,
+  });
+
+  const { data: savedMentors = [], isLoading: mentorsLoading } = useQuery<(Mentor & { user?: User })[]>({
+    queryKey: ["/api/saved-mentors"],
+    enabled: isAuthenticated,
+  });
+
+  const upcomingSessions = sessions.filter(s => s.status === "pending" || s.status === "confirmed");
+  const completedSessions = sessions.filter(s => s.status === "completed");
+
+  const stats = [
+    { label: "Sessions Completed", value: completedSessions.length, icon: Video },
+    { label: "Hours Learned", value: Math.round(completedSessions.reduce((sum, s) => sum + s.duration, 0) / 60), icon: Clock },
+    { label: "Mentors Saved", value: savedMentors.length, icon: Star },
+    { label: "Upcoming", value: upcomingSessions.length, icon: Trophy },
+  ];
 
   const getInitials = (firstName?: string | null, lastName?: string | null) => {
     const first = firstName?.charAt(0) || "";
     const last = lastName?.charAt(0) || "";
     return (first + last).toUpperCase() || "U";
   };
+
+  const formatSessionDate = (dateStr: string | Date | null) => {
+    if (!dateStr) return "TBD";
+    const date = new Date(dateStr);
+    const today = new Date();
+    const tomorrow = new Date(today);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    
+    if (date.toDateString() === today.toDateString()) return "Today";
+    if (date.toDateString() === tomorrow.toDateString()) return "Tomorrow";
+    return format(date, "MMM d");
+  };
+
+  const formatSessionTime = (dateStr: string | Date | null) => {
+    if (!dateStr) return "";
+    return format(new Date(dateStr), "h:mm a");
+  };
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex flex-col bg-background">
+        <Header />
+        <main className="flex-1 container mx-auto px-4 py-8">
+          <Skeleton className="h-10 w-64 mb-2" />
+          <Skeleton className="h-6 w-48 mb-8" />
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+            {[1, 2, 3, 4].map((i) => (
+              <Skeleton key={i} className="h-24" />
+            ))}
+          </div>
+        </main>
+        <Footer />
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex flex-col bg-background">
@@ -220,21 +183,31 @@ export default function Dashboard() {
                   </Link>
                 </CardHeader>
                 <CardContent>
-                  {upcomingSessions.length > 0 ? (
+                  {sessionsLoading ? (
                     <div className="space-y-4">
-                      {upcomingSessions.map((session) => (
+                      {[1, 2].map((i) => (
+                        <Skeleton key={i} className="h-20" />
+                      ))}
+                    </div>
+                  ) : upcomingSessions.length > 0 ? (
+                    <div className="space-y-4">
+                      {upcomingSessions.slice(0, 3).map((session) => (
                         <div
                           key={session.id}
                           className="flex items-center gap-4 p-3 rounded-md bg-muted/50"
                           data-testid={`card-session-${session.id}`}
                         >
                           <Avatar className="h-12 w-12">
-                            <AvatarImage src={session.mentorImage} />
-                            <AvatarFallback>{session.mentorName.charAt(0)}</AvatarFallback>
+                            <AvatarImage src={session.mentor?.user?.profileImageUrl || ""} />
+                            <AvatarFallback>
+                              {getInitials(session.mentor?.user?.firstName, session.mentor?.user?.lastName)}
+                            </AvatarFallback>
                           </Avatar>
                           <div className="flex-1 min-w-0">
                             <div className="flex items-center gap-2">
-                              <h4 className="font-medium truncate">{session.mentorName}</h4>
+                              <h4 className="font-medium truncate">
+                                {session.mentor?.user?.firstName} {session.mentor?.user?.lastName}
+                              </h4>
                               <Badge variant="secondary" className="shrink-0">
                                 {session.type}
                               </Badge>
@@ -244,8 +217,8 @@ export default function Dashboard() {
                             </p>
                           </div>
                           <div className="text-right shrink-0">
-                            <p className="font-medium">{session.date}</p>
-                            <p className="text-sm text-muted-foreground">{session.time}</p>
+                            <p className="font-medium">{formatSessionDate(session.scheduledAt)}</p>
+                            <p className="text-sm text-muted-foreground">{formatSessionTime(session.scheduledAt)}</p>
                           </div>
                           <Button size="sm" data-testid={`button-join-${session.id}`}>
                             Join
@@ -267,10 +240,10 @@ export default function Dashboard() {
                 </CardContent>
               </Card>
 
-              {/* Recent Mentors */}
+              {/* Saved Mentors */}
               <Card>
                 <CardHeader className="flex flex-row items-center justify-between gap-4">
-                  <CardTitle>Your Mentors</CardTitle>
+                  <CardTitle>Your Saved Mentors</CardTitle>
                   <Link href="/browse">
                     <Button variant="ghost" size="sm" className="gap-1" data-testid="button-find-more">
                       Find More
@@ -279,38 +252,54 @@ export default function Dashboard() {
                   </Link>
                 </CardHeader>
                 <CardContent>
-                  <div className="grid sm:grid-cols-2 gap-4">
-                    {recentMentors.map((mentor) => (
-                      <MentorCard key={mentor.id} mentor={mentor} compact />
-                    ))}
-                  </div>
+                  {mentorsLoading ? (
+                    <div className="grid sm:grid-cols-2 gap-4">
+                      {[1, 2].map((i) => (
+                        <Skeleton key={i} className="h-48" />
+                      ))}
+                    </div>
+                  ) : savedMentors.length > 0 ? (
+                    <div className="grid sm:grid-cols-2 gap-4">
+                      {savedMentors.slice(0, 4).map((mentor) => (
+                        <MentorCard key={mentor.id} mentor={mentor as Mentor & { user: User }} compact />
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-center py-8 text-muted-foreground">
+                      <Star className="h-12 w-12 mx-auto mb-3 opacity-50" />
+                      <p>No saved mentors yet</p>
+                      <Link href="/browse">
+                        <Button variant="link" className="mt-2">
+                          Browse mentors to save your favorites
+                        </Button>
+                      </Link>
+                    </div>
+                  )}
                 </CardContent>
               </Card>
             </div>
 
             {/* Sidebar */}
             <div className="space-y-6">
-              {/* Learning Goals */}
+              {/* Learning Progress */}
               <Card>
                 <CardHeader className="flex flex-row items-center justify-between gap-4">
-                  <CardTitle className="text-lg">Learning Goals</CardTitle>
+                  <CardTitle className="text-lg">Your Progress</CardTitle>
                   <Button variant="ghost" size="icon" data-testid="button-add-goal">
                     <Target className="h-4 w-4" />
                   </Button>
                 </CardHeader>
                 <CardContent className="space-y-4">
-                  {learningGoals.map((goal) => (
-                    <div key={goal.id} className="space-y-2" data-testid={`goal-${goal.id}`}>
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <p className="font-medium text-sm">{goal.title}</p>
-                          <p className="text-xs text-muted-foreground">{goal.subject}</p>
-                        </div>
-                        <span className="text-sm font-medium">{goal.progress}%</span>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <p className="font-medium text-sm">Sessions This Month</p>
+                        <p className="text-xs text-muted-foreground">Keep up the momentum!</p>
                       </div>
-                      <Progress value={goal.progress} className="h-2" />
+                      <span className="text-sm font-medium">{sessions.length}</span>
                     </div>
-                  ))}
+                    <Progress value={Math.min(sessions.length * 10, 100)} className="h-2" />
+                  </div>
                 </CardContent>
               </Card>
 

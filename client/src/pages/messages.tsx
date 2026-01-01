@@ -1,11 +1,14 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Header } from "@/components/header";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/hooks/use-auth";
+import { useQuery, useMutation } from "@tanstack/react-query";
+import { apiRequest, queryClient } from "@/lib/queryClient";
 import {
   Send,
   Search,
@@ -15,77 +18,16 @@ import {
   ArrowLeft,
   Check,
   CheckCheck,
+  MessageSquare,
 } from "lucide-react";
+import type { Message } from "@shared/schema";
+import type { User } from "@shared/models/auth";
 
 interface Conversation {
-  id: string;
-  name: string;
-  image: string;
-  lastMessage: string;
-  time: string;
-  unread: number;
-  isOnline: boolean;
+  partner: User;
+  lastMessage: Message;
+  unreadCount: number;
 }
-
-interface Message {
-  id: string;
-  content: string;
-  senderId: string;
-  timestamp: string;
-  isRead: boolean;
-}
-
-const conversations: Conversation[] = [
-  {
-    id: "1",
-    name: "Dr. Sarah Chen",
-    image: "https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=100&h=100&fit=crop",
-    lastMessage: "Great progress today! Keep practicing those derivatives.",
-    time: "2m ago",
-    unread: 2,
-    isOnline: true,
-  },
-  {
-    id: "2",
-    name: "Marie Dubois",
-    image: "https://images.unsplash.com/photo-1438761681033-6461ffad8d80?w=100&h=100&fit=crop",
-    lastMessage: "See you tomorrow for our French lesson!",
-    time: "1h ago",
-    unread: 0,
-    isOnline: false,
-  },
-  {
-    id: "3",
-    name: "James Wilson",
-    image: "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=100&h=100&fit=crop",
-    lastMessage: "I'll send you some physics problems to practice.",
-    time: "3h ago",
-    unread: 0,
-    isOnline: true,
-  },
-  {
-    id: "4",
-    name: "Priya Sharma",
-    image: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop",
-    lastMessage: "Your coding skills are improving rapidly!",
-    time: "1d ago",
-    unread: 0,
-    isOnline: false,
-  },
-];
-
-const messageHistory: Record<string, Message[]> = {
-  "1": [
-    { id: "m1", content: "Hi Dr. Chen! I had a question about today's homework.", senderId: "student", timestamp: "2:30 PM", isRead: true },
-    { id: "m2", content: "Of course! What's giving you trouble?", senderId: "mentor", timestamp: "2:32 PM", isRead: true },
-    { id: "m3", content: "I'm stuck on problem 5, the integration by parts one.", senderId: "student", timestamp: "2:33 PM", isRead: true },
-    { id: "m4", content: "Ah yes, that's a tricky one. Let me explain the approach...", senderId: "mentor", timestamp: "2:35 PM", isRead: true },
-    { id: "m5", content: "Remember: for integration by parts, we use the LIATE rule to choose u. In this case, the logarithm should be your u.", senderId: "mentor", timestamp: "2:36 PM", isRead: true },
-    { id: "m6", content: "Oh that makes sense! Let me try it again.", senderId: "student", timestamp: "2:40 PM", isRead: true },
-    { id: "m7", content: "Great progress today! Keep practicing those derivatives.", senderId: "mentor", timestamp: "3:00 PM", isRead: false },
-    { id: "m8", content: "Also, don't forget we have our session tomorrow at 3 PM!", senderId: "mentor", timestamp: "3:01 PM", isRead: false },
-  ],
-};
 
 const quickReplies = [
   "Thank you!",
@@ -95,20 +37,63 @@ const quickReplies = [
 ];
 
 export default function Messages() {
-  const { user } = useAuth();
-  const [selectedConversation, setSelectedConversation] = useState<Conversation | null>(conversations[0]);
+  const { user, isAuthenticated } = useAuth();
+  const [selectedConversation, setSelectedConversation] = useState<Conversation | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [messageInput, setMessageInput] = useState("");
   const [showMobileChat, setShowMobileChat] = useState(false);
 
-  const currentMessages = selectedConversation ? messageHistory[selectedConversation.id] || [] : [];
+  const { data: conversations = [], isLoading: conversationsLoading } = useQuery<Conversation[]>({
+    queryKey: ["/api/messages"],
+    enabled: isAuthenticated,
+  });
+
+  const { data: currentMessages = [], isLoading: messagesLoading, refetch: refetchMessages } = useQuery<Message[]>({
+    queryKey: ["/api/messages", selectedConversation?.partner.id],
+    enabled: isAuthenticated && !!selectedConversation,
+  });
+
+  const sendMessageMutation = useMutation({
+    mutationFn: async (data: { receiverId: string; content: string }) => {
+      return apiRequest("/api/messages", {
+        method: "POST",
+        body: JSON.stringify(data),
+        headers: { "Content-Type": "application/json" },
+      });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/messages"] });
+      refetchMessages();
+    },
+  });
+
+  const markAsReadMutation = useMutation({
+    mutationFn: async (senderId: string) => {
+      return apiRequest(`/api/messages/${senderId}/read`, {
+        method: "POST",
+      });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/messages"] });
+    },
+  });
+
+  useEffect(() => {
+    if (selectedConversation && selectedConversation.unreadCount > 0) {
+      markAsReadMutation.mutate(selectedConversation.partner.id);
+    }
+  }, [selectedConversation]);
 
   const filteredConversations = conversations.filter((c) =>
-    c.name.toLowerCase().includes(searchQuery.toLowerCase())
+    `${c.partner.firstName} ${c.partner.lastName}`.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
   const handleSendMessage = () => {
-    if (!messageInput.trim()) return;
+    if (!messageInput.trim() || !selectedConversation) return;
+    sendMessageMutation.mutate({
+      receiverId: selectedConversation.partner.id,
+      content: messageInput,
+    });
     setMessageInput("");
   };
 
@@ -117,14 +102,47 @@ export default function Messages() {
     setShowMobileChat(true);
   };
 
-  const getInitials = (name: string) => {
-    return name
-      .split(" ")
-      .map((n) => n.charAt(0))
-      .join("")
-      .toUpperCase()
-      .slice(0, 2);
+  const getInitials = (firstName?: string | null, lastName?: string | null) => {
+    const first = firstName?.charAt(0) || "";
+    const last = lastName?.charAt(0) || "";
+    return (first + last).toUpperCase() || "U";
   };
+
+  const formatTime = (date: Date | string | null) => {
+    if (!date) return "";
+    const d = new Date(date);
+    const now = new Date();
+    const diff = now.getTime() - d.getTime();
+    const minutes = Math.floor(diff / 60000);
+    const hours = Math.floor(diff / 3600000);
+    const days = Math.floor(diff / 86400000);
+
+    if (minutes < 1) return "Just now";
+    if (minutes < 60) return `${minutes}m ago`;
+    if (hours < 24) return `${hours}h ago`;
+    if (days < 7) return `${days}d ago`;
+    return d.toLocaleDateString();
+  };
+
+  const formatMessageTime = (date: Date | string | null) => {
+    if (!date) return "";
+    return new Date(date).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  };
+
+  if (!isAuthenticated) {
+    return (
+      <div className="h-screen flex flex-col bg-background">
+        <Header />
+        <div className="flex-1 flex items-center justify-center">
+          <div className="text-center">
+            <MessageSquare className="h-16 w-16 mx-auto mb-4 text-muted-foreground opacity-50" />
+            <h2 className="text-xl font-semibold mb-2">Sign in to view messages</h2>
+            <p className="text-muted-foreground">Connect with mentors through our messaging system</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="h-screen flex flex-col bg-background">
@@ -154,42 +172,63 @@ export default function Messages() {
 
           {/* Conversations */}
           <ScrollArea className="flex-1">
-            <div className="divide-y">
-              {filteredConversations.map((conversation) => (
-                <button
-                  key={conversation.id}
-                  className={`w-full p-4 flex items-start gap-3 text-left hover-elevate transition-colors ${
-                    selectedConversation?.id === conversation.id ? "bg-muted" : ""
-                  }`}
-                  onClick={() => handleSelectConversation(conversation)}
-                  data-testid={`conversation-${conversation.id}`}
-                >
-                  <div className="relative shrink-0">
-                    <Avatar className="h-12 w-12">
-                      <AvatarImage src={conversation.image} />
-                      <AvatarFallback>{getInitials(conversation.name)}</AvatarFallback>
-                    </Avatar>
-                    {conversation.isOnline && (
-                      <span className="absolute bottom-0 right-0 block h-3 w-3 rounded-full bg-status-online ring-2 ring-background" />
-                    )}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="font-medium truncate">{conversation.name}</h3>
-                      <span className="text-xs text-muted-foreground shrink-0">
-                        {conversation.time}
-                      </span>
+            {conversationsLoading ? (
+              <div className="divide-y">
+                {[1, 2, 3].map((i) => (
+                  <div key={i} className="p-4 flex items-start gap-3">
+                    <Skeleton className="h-12 w-12 rounded-full" />
+                    <div className="flex-1">
+                      <Skeleton className="h-4 w-32 mb-2" />
+                      <Skeleton className="h-3 w-full" />
                     </div>
-                    <p className="text-sm text-muted-foreground truncate">
-                      {conversation.lastMessage}
-                    </p>
                   </div>
-                  {conversation.unread > 0 && (
-                    <Badge className="shrink-0">{conversation.unread}</Badge>
-                  )}
-                </button>
-              ))}
-            </div>
+                ))}
+              </div>
+            ) : filteredConversations.length > 0 ? (
+              <div className="divide-y">
+                {filteredConversations.map((conversation) => (
+                  <button
+                    key={conversation.partner.id}
+                    className={`w-full p-4 flex items-start gap-3 text-left hover-elevate transition-colors ${
+                      selectedConversation?.partner.id === conversation.partner.id ? "bg-muted" : ""
+                    }`}
+                    onClick={() => handleSelectConversation(conversation)}
+                    data-testid={`conversation-${conversation.partner.id}`}
+                  >
+                    <div className="relative shrink-0">
+                      <Avatar className="h-12 w-12">
+                        <AvatarImage src={conversation.partner.profileImageUrl || ""} />
+                        <AvatarFallback>
+                          {getInitials(conversation.partner.firstName, conversation.partner.lastName)}
+                        </AvatarFallback>
+                      </Avatar>
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="font-medium truncate">
+                          {conversation.partner.firstName} {conversation.partner.lastName}
+                        </h3>
+                        <span className="text-xs text-muted-foreground shrink-0">
+                          {formatTime(conversation.lastMessage.sentAt)}
+                        </span>
+                      </div>
+                      <p className="text-sm text-muted-foreground truncate">
+                        {conversation.lastMessage.content}
+                      </p>
+                    </div>
+                    {conversation.unreadCount > 0 && (
+                      <Badge className="shrink-0">{conversation.unreadCount}</Badge>
+                    )}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="p-8 text-center text-muted-foreground">
+                <MessageSquare className="h-12 w-12 mx-auto mb-3 opacity-50" />
+                <p>No conversations yet</p>
+                <p className="text-sm mt-1">Start a conversation with a mentor</p>
+              </div>
+            )}
           </ScrollArea>
         </div>
 
@@ -214,20 +253,16 @@ export default function Messages() {
                 </Button>
                 <div className="relative">
                   <Avatar className="h-10 w-10">
-                    <AvatarImage src={selectedConversation.image} />
-                    <AvatarFallback>{getInitials(selectedConversation.name)}</AvatarFallback>
+                    <AvatarImage src={selectedConversation.partner.profileImageUrl || ""} />
+                    <AvatarFallback>
+                      {getInitials(selectedConversation.partner.firstName, selectedConversation.partner.lastName)}
+                    </AvatarFallback>
                   </Avatar>
-                  {selectedConversation.isOnline && (
-                    <span className="absolute bottom-0 right-0 block h-2.5 w-2.5 rounded-full bg-status-online ring-2 ring-background" />
-                  )}
                 </div>
                 <div className="flex-1">
                   <h2 className="font-semibold" data-testid="text-chat-name">
-                    {selectedConversation.name}
+                    {selectedConversation.partner.firstName} {selectedConversation.partner.lastName}
                   </h2>
-                  <p className="text-xs text-muted-foreground">
-                    {selectedConversation.isOnline ? "Online" : "Offline"}
-                  </p>
                 </div>
                 <div className="flex gap-1">
                   <Button variant="ghost" size="icon" data-testid="button-video-call">
@@ -244,43 +279,53 @@ export default function Messages() {
 
               {/* Messages */}
               <ScrollArea className="flex-1 p-4">
-                <div className="space-y-4 max-w-3xl mx-auto">
-                  {currentMessages.map((message) => (
-                    <div
-                      key={message.id}
-                      className={`flex ${
-                        message.senderId === "student" ? "justify-end" : "justify-start"
-                      }`}
-                    >
+                {messagesLoading ? (
+                  <div className="space-y-4 max-w-3xl mx-auto">
+                    {[1, 2, 3].map((i) => (
+                      <div key={i} className={`flex ${i % 2 === 0 ? "justify-end" : "justify-start"}`}>
+                        <Skeleton className="h-16 w-64 rounded-lg" />
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="space-y-4 max-w-3xl mx-auto">
+                    {currentMessages.map((message) => (
                       <div
-                        className={`max-w-[80%] rounded-lg px-4 py-2 ${
-                          message.senderId === "student"
-                            ? "bg-primary text-primary-foreground"
-                            : "bg-muted"
+                        key={message.id}
+                        className={`flex ${
+                          message.senderId === user?.id ? "justify-end" : "justify-start"
                         }`}
-                        data-testid={`message-${message.id}`}
                       >
-                        <p className="text-sm">{message.content}</p>
                         <div
-                          className={`flex items-center gap-1 justify-end mt-1 ${
-                            message.senderId === "student"
-                              ? "text-primary-foreground/70"
-                              : "text-muted-foreground"
+                          className={`max-w-[80%] rounded-lg px-4 py-2 ${
+                            message.senderId === user?.id
+                              ? "bg-primary text-primary-foreground"
+                              : "bg-muted"
                           }`}
+                          data-testid={`message-${message.id}`}
                         >
-                          <span className="text-xs">{message.timestamp}</span>
-                          {message.senderId === "student" && (
-                            message.isRead ? (
-                              <CheckCheck className="h-3 w-3" />
-                            ) : (
-                              <Check className="h-3 w-3" />
-                            )
-                          )}
+                          <p className="text-sm">{message.content}</p>
+                          <div
+                            className={`flex items-center gap-1 justify-end mt-1 ${
+                              message.senderId === user?.id
+                                ? "text-primary-foreground/70"
+                                : "text-muted-foreground"
+                            }`}
+                          >
+                            <span className="text-xs">{formatMessageTime(message.sentAt)}</span>
+                            {message.senderId === user?.id && (
+                              message.isRead ? (
+                                <CheckCheck className="h-3 w-3" />
+                              ) : (
+                                <Check className="h-3 w-3" />
+                              )
+                            )}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
               </ScrollArea>
 
               {/* Quick Replies */}
@@ -316,7 +361,12 @@ export default function Messages() {
                     className="flex-1"
                     data-testid="input-message"
                   />
-                  <Button type="submit" size="icon" data-testid="button-send">
+                  <Button 
+                    type="submit" 
+                    size="icon" 
+                    disabled={sendMessageMutation.isPending}
+                    data-testid="button-send"
+                  >
                     <Send className="h-4 w-4" />
                   </Button>
                 </form>
@@ -325,6 +375,7 @@ export default function Messages() {
           ) : (
             <div className="flex-1 flex items-center justify-center text-muted-foreground">
               <div className="text-center">
+                <MessageSquare className="h-16 w-16 mx-auto mb-4 opacity-50" />
                 <p>Select a conversation to start messaging</p>
               </div>
             </div>

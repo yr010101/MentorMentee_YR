@@ -213,5 +213,75 @@ export async function registerRoutes(
     }
   });
 
+  // Check if mentor is saved
+  app.get("/api/saved-mentors/:mentorId/check", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const mentorId = req.params.mentorId;
+      const isSaved = await storage.isMentorSaved(userId, mentorId);
+      res.json({ saved: isSaved });
+    } catch (error) {
+      console.error("Error checking saved mentor:", error);
+      res.status(500).json({ message: "Failed to check saved mentor" });
+    }
+  });
+
+  // Update session status
+  app.patch("/api/sessions/:id/status", isAuthenticated, async (req: any, res) => {
+    try {
+      const { status } = req.body;
+      if (!status || !["pending", "confirmed", "completed", "cancelled"].includes(status)) {
+        return res.status(400).json({ message: "Invalid status" });
+      }
+      const session = await storage.updateSessionStatus(req.params.id, status);
+      if (!session) {
+        return res.status(404).json({ message: "Session not found" });
+      }
+      res.json(session);
+    } catch (error) {
+      console.error("Error updating session:", error);
+      res.status(500).json({ message: "Failed to update session" });
+    }
+  });
+
+  // Mark messages as read
+  app.post("/api/messages/:senderId/read", isAuthenticated, async (req: any, res) => {
+    try {
+      const currentUserId = req.user.claims.sub;
+      const senderId = req.params.senderId;
+      await storage.markMessagesAsRead(senderId, currentUserId);
+      res.json({ message: "Messages marked as read" });
+    } catch (error) {
+      console.error("Error marking messages as read:", error);
+      res.status(500).json({ message: "Failed to mark messages as read" });
+    }
+  });
+
+  // Get user profile info
+  app.get("/api/users/:id", async (req, res) => {
+    try {
+      const user = await storage.getUser(req.params.id);
+      if (!user) {
+        return res.status(404).json({ message: "User not found" });
+      }
+      res.json(user);
+    } catch (error) {
+      console.error("Error fetching user:", error);
+      res.status(500).json({ message: "Failed to fetch user" });
+    }
+  });
+
+  // Get mentor profile by user ID
+  app.get("/api/profile/mentor", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const mentor = await storage.getMentorByUserId(userId);
+      res.json(mentor);
+    } catch (error) {
+      console.error("Error fetching mentor profile:", error);
+      res.status(500).json({ message: "Failed to fetch mentor profile" });
+    }
+  });
+
   return httpServer;
 }

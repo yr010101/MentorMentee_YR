@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "wouter";
 import { Header } from "@/components/header";
 import { Footer } from "@/components/footer";
 import { Button } from "@/components/ui/button";
@@ -7,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Calendar } from "@/components/ui/calendar";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   Dialog,
   DialogContent,
@@ -15,172 +17,120 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { useAuth } from "@/hooks/use-auth";
+import { useQuery, useMutation } from "@tanstack/react-query";
+import { apiRequest, queryClient } from "@/lib/queryClient";
 import {
   Clock,
   Video,
   MessageSquare,
   CalendarDays,
-  MapPin,
-  ExternalLink,
-  Check,
-  X,
 } from "lucide-react";
-import { format, addDays, isSameDay } from "date-fns";
+import { format, isSameDay } from "date-fns";
+import type { Session, Mentor } from "@shared/schema";
+import type { User } from "@shared/models/auth";
 
-interface Session {
-  id: string;
-  mentorName: string;
-  mentorImage: string;
-  subject: string;
-  type: "quick_question" | "coaching" | "mentorship";
-  status: "upcoming" | "completed" | "cancelled";
-  date: Date;
-  time: string;
-  duration: number;
-  meetingUrl?: string;
-  notes?: string;
-}
+type SessionWithMentor = Session & { mentor?: Mentor & { user?: User } };
 
-const sessions: Session[] = [
-  {
-    id: "1",
-    mentorName: "Dr. Sarah Chen",
-    mentorImage: "https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=100&h=100&fit=crop",
-    subject: "Calculus",
-    type: "coaching",
-    status: "upcoming",
-    date: new Date(),
-    time: "3:00 PM",
-    duration: 30,
-    meetingUrl: "https://meet.google.com/abc-defg-hij",
-    notes: "Review integration techniques and practice problems",
-  },
-  {
-    id: "2",
-    mentorName: "Marie Dubois",
-    mentorImage: "https://images.unsplash.com/photo-1438761681033-6461ffad8d80?w=100&h=100&fit=crop",
-    subject: "French",
-    type: "quick_question",
-    status: "upcoming",
-    date: addDays(new Date(), 1),
-    time: "10:00 AM",
-    duration: 15,
-  },
-  {
-    id: "3",
-    mentorName: "James Wilson",
-    mentorImage: "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=100&h=100&fit=crop",
-    subject: "Physics",
-    type: "mentorship",
-    status: "upcoming",
-    date: addDays(new Date(), 3),
-    time: "4:00 PM",
-    duration: 60,
-    notes: "Weekly mentorship session - focus on exam prep",
-  },
-  {
-    id: "4",
-    mentorName: "Dr. Sarah Chen",
-    mentorImage: "https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=100&h=100&fit=crop",
-    subject: "Calculus",
-    type: "coaching",
-    status: "completed",
-    date: addDays(new Date(), -2),
-    time: "3:00 PM",
-    duration: 30,
-  },
-  {
-    id: "5",
-    mentorName: "Priya Sharma",
-    mentorImage: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop",
-    subject: "Python",
-    type: "coaching",
-    status: "completed",
-    date: addDays(new Date(), -5),
-    time: "2:00 PM",
-    duration: 30,
-  },
-];
-
-const typeLabels = {
+const typeLabels: Record<string, string> = {
   quick_question: "Quick Question",
   coaching: "Coaching",
   mentorship: "Mentorship",
 };
 
-const typeDurations = {
-  quick_question: "15 min",
-  coaching: "30 min",
-  mentorship: "1 hour",
-};
-
 export default function Schedule() {
+  const { isAuthenticated } = useAuth();
   const [selectedDate, setSelectedDate] = useState<Date | undefined>(new Date());
   const [activeTab, setActiveTab] = useState("upcoming");
 
-  const upcomingSessions = sessions.filter((s) => s.status === "upcoming");
+  const { data: sessions = [], isLoading } = useQuery<SessionWithMentor[]>({
+    queryKey: ["/api/sessions"],
+    enabled: isAuthenticated,
+  });
+
+  const cancelSessionMutation = useMutation({
+    mutationFn: async (sessionId: string) => {
+      return apiRequest(`/api/sessions/${sessionId}/status`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: "cancelled" }),
+        headers: { "Content-Type": "application/json" },
+      });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/sessions"] });
+    },
+  });
+
+  const upcomingSessions = sessions.filter((s) => s.status === "pending" || s.status === "confirmed");
   const completedSessions = sessions.filter((s) => s.status === "completed");
   const cancelledSessions = sessions.filter((s) => s.status === "cancelled");
 
   const sessionsForSelectedDate = selectedDate
-    ? sessions.filter((s) => isSameDay(s.date, selectedDate))
+    ? sessions.filter((s) => s.scheduledAt && isSameDay(new Date(s.scheduledAt), selectedDate))
     : [];
 
-  const datesWithSessions = sessions
-    .filter((s) => s.status === "upcoming")
-    .map((s) => s.date);
+  const datesWithSessions = upcomingSessions
+    .filter((s) => s.scheduledAt)
+    .map((s) => new Date(s.scheduledAt!));
 
-  const getInitials = (name: string) => {
-    return name
-      .split(" ")
-      .map((n) => n.charAt(0))
-      .join("")
-      .toUpperCase()
-      .slice(0, 2);
+  const getInitials = (firstName?: string | null, lastName?: string | null) => {
+    const first = firstName?.charAt(0) || "";
+    const last = lastName?.charAt(0) || "";
+    return (first + last).toUpperCase() || "M";
   };
 
-  const SessionCard = ({ session }: { session: Session }) => (
+  const totalHours = Math.round(completedSessions.reduce((sum, s) => sum + s.duration, 0) / 60);
+
+  const SessionCard = ({ session }: { session: SessionWithMentor }) => (
     <Card key={session.id} data-testid={`session-card-${session.id}`}>
       <CardContent className="p-4">
         <div className="flex items-start gap-4">
           <Avatar className="h-12 w-12 shrink-0">
-            <AvatarImage src={session.mentorImage} />
-            <AvatarFallback>{getInitials(session.mentorName)}</AvatarFallback>
+            <AvatarImage src={session.mentor?.user?.profileImageUrl || ""} />
+            <AvatarFallback>
+              {getInitials(session.mentor?.user?.firstName, session.mentor?.user?.lastName)}
+            </AvatarFallback>
           </Avatar>
           <div className="flex-1 min-w-0">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <h3 className="font-semibold">{session.mentorName}</h3>
+                <h3 className="font-semibold">
+                  {session.mentor?.user?.firstName} {session.mentor?.user?.lastName}
+                </h3>
                 <p className="text-sm text-muted-foreground">{session.subject}</p>
               </div>
               <Badge
                 variant={
-                  session.status === "upcoming"
+                  session.status === "pending" || session.status === "confirmed"
                     ? "default"
                     : session.status === "completed"
                     ? "secondary"
                     : "destructive"
                 }
               >
-                {session.status === "upcoming" ? typeLabels[session.type] : session.status}
+                {session.status === "pending" || session.status === "confirmed"
+                  ? typeLabels[session.type] || session.type
+                  : session.status}
               </Badge>
             </div>
 
             <div className="flex flex-wrap items-center gap-3 mt-3 text-sm text-muted-foreground">
               <div className="flex items-center gap-1">
                 <CalendarDays className="h-4 w-4" />
-                <span>{format(session.date, "MMM d, yyyy")}</span>
+                <span>
+                  {session.scheduledAt
+                    ? format(new Date(session.scheduledAt), "MMM d, yyyy")
+                    : "TBD"}
+                </span>
               </div>
               <div className="flex items-center gap-1">
                 <Clock className="h-4 w-4" />
-                <span>{session.time} ({session.duration} min)</span>
+                <span>
+                  {session.scheduledAt
+                    ? format(new Date(session.scheduledAt), "h:mm a")
+                    : "TBD"}{" "}
+                  ({session.duration} min)
+                </span>
               </div>
             </div>
 
@@ -190,16 +140,18 @@ export default function Schedule() {
               </p>
             )}
 
-            {session.status === "upcoming" && (
+            {(session.status === "pending" || session.status === "confirmed") && (
               <div className="flex gap-2 mt-4">
                 <Button size="sm" className="gap-1" data-testid={`button-join-${session.id}`}>
                   <Video className="h-4 w-4" />
                   Join Session
                 </Button>
-                <Button variant="outline" size="sm" className="gap-1" data-testid={`button-message-${session.id}`}>
-                  <MessageSquare className="h-4 w-4" />
-                  Message
-                </Button>
+                <Link href={`/messages`}>
+                  <Button variant="outline" size="sm" className="gap-1" data-testid={`button-message-${session.id}`}>
+                    <MessageSquare className="h-4 w-4" />
+                    Message
+                  </Button>
+                </Link>
                 <Dialog>
                   <DialogTrigger asChild>
                     <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive">
@@ -210,13 +162,20 @@ export default function Schedule() {
                     <DialogHeader>
                       <DialogTitle>Cancel Session</DialogTitle>
                       <DialogDescription>
-                        Are you sure you want to cancel your session with {session.mentorName}? 
+                        Are you sure you want to cancel your session with{" "}
+                        {session.mentor?.user?.firstName} {session.mentor?.user?.lastName}?
                         This action cannot be undone.
                       </DialogDescription>
                     </DialogHeader>
                     <div className="flex gap-2 justify-end mt-4">
                       <Button variant="outline">Keep Session</Button>
-                      <Button variant="destructive">Cancel Session</Button>
+                      <Button
+                        variant="destructive"
+                        onClick={() => cancelSessionMutation.mutate(session.id)}
+                        disabled={cancelSessionMutation.isPending}
+                      >
+                        Cancel Session
+                      </Button>
                     </div>
                   </DialogContent>
                 </Dialog>
@@ -225,9 +184,11 @@ export default function Schedule() {
 
             {session.status === "completed" && (
               <div className="flex gap-2 mt-4">
-                <Button variant="outline" size="sm" data-testid={`button-rebook-${session.id}`}>
-                  Book Again
-                </Button>
+                <Link href={`/mentor/${session.mentorId}`}>
+                  <Button variant="outline" size="sm" data-testid={`button-rebook-${session.id}`}>
+                    Book Again
+                  </Button>
+                </Link>
                 <Button variant="ghost" size="sm" data-testid={`button-review-${session.id}`}>
                   Leave Review
                 </Button>
@@ -238,6 +199,22 @@ export default function Schedule() {
       </CardContent>
     </Card>
   );
+
+  if (!isAuthenticated) {
+    return (
+      <div className="min-h-screen flex flex-col bg-background">
+        <Header />
+        <main className="flex-1 flex items-center justify-center">
+          <div className="text-center">
+            <CalendarDays className="h-16 w-16 mx-auto mb-4 text-muted-foreground opacity-50" />
+            <h2 className="text-xl font-semibold mb-2">Sign in to view your schedule</h2>
+            <p className="text-muted-foreground">Manage your mentorship sessions</p>
+          </div>
+        </main>
+        <Footer />
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex flex-col bg-background">
@@ -265,7 +242,7 @@ export default function Schedule() {
                     onSelect={setSelectedDate}
                     modifiers={{ hasSession: datesWithSessions }}
                     modifiersStyles={{
-                      hasSession: { 
+                      hasSession: {
                         fontWeight: "bold",
                         textDecoration: "underline",
                         textUnderlineOffset: "4px",
@@ -290,12 +267,18 @@ export default function Schedule() {
                         className="flex items-center gap-3 p-2 rounded-md bg-muted/50"
                       >
                         <Avatar className="h-8 w-8">
-                          <AvatarImage src={session.mentorImage} />
-                          <AvatarFallback>{getInitials(session.mentorName)}</AvatarFallback>
+                          <AvatarImage src={session.mentor?.user?.profileImageUrl || ""} />
+                          <AvatarFallback>
+                            {getInitials(session.mentor?.user?.firstName, session.mentor?.user?.lastName)}
+                          </AvatarFallback>
                         </Avatar>
                         <div className="flex-1 min-w-0">
                           <p className="text-sm font-medium truncate">{session.subject}</p>
-                          <p className="text-xs text-muted-foreground">{session.time}</p>
+                          <p className="text-xs text-muted-foreground">
+                            {session.scheduledAt
+                              ? format(new Date(session.scheduledAt), "h:mm a")
+                              : "TBD"}
+                          </p>
                         </div>
                       </div>
                     ))}
@@ -307,7 +290,7 @@ export default function Schedule() {
               <Card>
                 <CardContent className="p-4 space-y-3">
                   <div className="flex items-center justify-between">
-                    <span className="text-sm text-muted-foreground">This Week</span>
+                    <span className="text-sm text-muted-foreground">Upcoming</span>
                     <span className="font-medium">{upcomingSessions.length} sessions</span>
                   </div>
                   <div className="flex items-center justify-between">
@@ -316,7 +299,7 @@ export default function Schedule() {
                   </div>
                   <div className="flex items-center justify-between">
                     <span className="text-sm text-muted-foreground">Hours Learned</span>
-                    <span className="font-medium">18 hours</span>
+                    <span className="font-medium">{totalHours} hours</span>
                   </div>
                 </CardContent>
               </Card>
@@ -338,7 +321,13 @@ export default function Schedule() {
                 </TabsList>
 
                 <TabsContent value="upcoming" className="space-y-4 mt-6">
-                  {upcomingSessions.length > 0 ? (
+                  {isLoading ? (
+                    <div className="space-y-4">
+                      {[1, 2].map((i) => (
+                        <Skeleton key={i} className="h-32" />
+                      ))}
+                    </div>
+                  ) : upcomingSessions.length > 0 ? (
                     upcomingSessions.map((session) => (
                       <SessionCard key={session.id} session={session} />
                     ))
@@ -350,7 +339,7 @@ export default function Schedule() {
                           No upcoming sessions scheduled
                         </p>
                         <Button asChild>
-                          <a href="/browse">Find a Mentor</a>
+                          <Link href="/browse">Find a Mentor</Link>
                         </Button>
                       </CardContent>
                     </Card>
@@ -358,7 +347,9 @@ export default function Schedule() {
                 </TabsContent>
 
                 <TabsContent value="completed" className="space-y-4 mt-6">
-                  {completedSessions.length > 0 ? (
+                  {isLoading ? (
+                    <Skeleton className="h-32" />
+                  ) : completedSessions.length > 0 ? (
                     completedSessions.map((session) => (
                       <SessionCard key={session.id} session={session} />
                     ))
@@ -372,7 +363,9 @@ export default function Schedule() {
                 </TabsContent>
 
                 <TabsContent value="cancelled" className="space-y-4 mt-6">
-                  {cancelledSessions.length > 0 ? (
+                  {isLoading ? (
+                    <Skeleton className="h-32" />
+                  ) : cancelledSessions.length > 0 ? (
                     cancelledSessions.map((session) => (
                       <SessionCard key={session.id} session={session} />
                     ))
