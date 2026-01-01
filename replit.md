@@ -43,7 +43,7 @@ The server handles:
 - **Database**: PostgreSQL
 - **ORM**: Drizzle ORM with Zod validation schemas
 - **Schema Location**: `shared/schema.ts` for shared types between client/server
-- **Auth Tables**: Mandatory `sessions` and `users` tables for Replit Auth
+- **Auth Tables**: `user_sessions` (connect-pg-simple sessions) and `users` tables for Replit Auth
 
 Core entities:
 - Users (authentication)
